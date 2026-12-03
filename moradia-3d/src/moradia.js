@@ -32,13 +32,13 @@ function luzesDe(v) {
 if (q.get("embutido") === "1" || (window.parent !== window && q.get("embutido") !== "0")) {   // D13: framed = embedded
   document.documentElement.classList.add("embutido");
   const st0 = document.createElement("style"); st0.id = "embutido-css";
-  st0.textContent = "html.embutido #palco,html.embutido .t360,html.embutido .t360-cv,html.embutido canvas{touch-action:pan-y!important}";
+  st0.textContent = "html.embutido #palco,html.embutido .t360,html.embutido .t360-cv,html.embutido canvas{touch-action:pan-y!important}html.embutido.tour-cheia #palco,html.embutido.tour-cheia .t360,html.embutido.tour-cheia .t360-cv,html.embutido.tour-cheia canvas{touch-action:none!important}";   // 26/11 Tela cheia: every gesture to the view
   document.head.appendChild(st0);
 }
 estadoHtml("carregando");
 if (q.get("cred") === "site") {   // the site draws the credits: hide ours + Google's, post the Google attribution (same as app.js of the Upper module)
   $("#cred").hidden = true;
-  const sc = document.createElement("style"); sc.textContent = ".g3d-cred,.t360-vg-credito{display:none!important}"; document.head.appendChild(sc);
+  const sc = document.createElement("style"); sc.textContent = ".g3d-cred,.t360-vg-credito{display:none!important}html.tour-cheia .g3d-cred{display:grid!important}html.tour-cheia .t360-vg-credito{display:block!important}";   document.head.appendChild(sc);   // 26/11: in full screen the page band is hidden, the tour shows its own credit
 }
 const creditos = () => [...document.querySelectorAll(".g3d-cred,.t360-vg-credito")].map((c) => {
   const tipo = c.classList.contains("t360-vg-credito") ? "vista-gerada" : "janela", at = c.querySelector(".g3d-attr");

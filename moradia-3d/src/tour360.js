@@ -144,7 +144,7 @@ async function criar({
     <button type="button" class="t360-rot" aria-label="Sobre a imagem" aria-expanded="false"><span class="t360-rot-i" aria-hidden="true">i</span><span class="t360-rot-txt">${man.rotulo || ROTULO}</span></button>
     <div class="t360-vista" hidden>${man.moradia ? "Vista ilustrativa" : "Vista simulada"}</div>
     <div class="t360-nome"></div>
-    <div class="t360-luzes">${CENA.luzes.filter((k) => (k === "cidade" && man.moradia) || man.pontos.some((p) => p.camadas && p.camadas[k])).map((k) => `<button data-luz="${k}" aria-pressed="false" title="${CENA.nomesLuz[k] || k}"><span class="l-longo">${CENA.nomesLuz[k] || k}</span><span class="l-curto">${CENA.curtoLuz[k] || CENA.nomesLuz[k] || k}</span></button>`).join("")}</div>
+    <div class="t360-luzes">${CENA.luzes.filter((k) => k !== "cidade" && man.pontos.some((p) => p.camadas && p.camadas[k])).map((k) => `<button data-luz="${k}" aria-pressed="false" title="${CENA.nomesLuz[k] || k}"><span class="l-longo">${CENA.nomesLuz[k] || k}</span><span class="l-curto">${CENA.curtoLuz[k] || CENA.nomesLuz[k] || k}</span></button>`).join("")}</div>
     <button class="t360-fechar" aria-label="Fechar">×</button>
     <div class="t360-chips"></div>
     <div class="t360-aviso-sol" hidden>Este ambiente tem sol direto agora; o passeio não mostra esse sol.</div>`;
@@ -180,6 +180,30 @@ async function criar({
   }
   container.appendChild(raiz);
   if (EMBUTIDO) raiz.style.touchAction = "pan-y";
+  // 26/11 (pedido do dono: "se desliza verticalmente ele desce a página, não dá pra arrumar a visão verticalmente"): embedded, a vertical drag
+  // scrolls the page (pan-y) so the visitor is never trapped; "Tela cheia" hands every gesture to the view (touch-action none) and asks
+  // the page to put the frame over the whole screen (message telaCheia; the site answers with the same message to leave). Outside a
+  // frame it uses the Fullscreen API.
+  if (EMBUTIDO) {
+    const bc = document.createElement("button");
+    bc.type = "button"; bc.className = "t360-cheia"; bc.setAttribute("aria-pressed", "false");
+    const rotulo = (on) => { bc.innerHTML = on ? '<span aria-hidden="true">✕</span> Sair da tela cheia' : '<span aria-hidden="true">⤢</span> Tela cheia'; bc.setAttribute("aria-label", on ? "Sair da tela cheia" : "Explorar em tela cheia: arraste em qualquer direção"); };
+    rotulo(false);
+    const alterna = (on, avisar = true) => {
+      raiz.classList.toggle("cheia", on);
+      document.documentElement.classList.toggle("tour-cheia", on);   // moradia.js keeps pan-y on embedded tour surfaces unless this class is set
+      raiz.style.touchAction = on ? "none" : "pan-y";
+      bc.setAttribute("aria-pressed", String(on)); rotulo(on);
+      if (!avisar) return;
+      if (window.parent !== window) { try { window.parent.postMessage({ fonte: "tour-360", telaCheia: on }, "*"); } catch (e) { /* no parent */ } }
+      else if (on && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+      else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    };
+    bc.addEventListener("click", (ev) => { ev.stopPropagation(); alterna(!raiz.classList.contains("cheia")); });
+    addEventListener("message", (ev) => { const d = ev.data; if (d && d.fonte === "site" && typeof d.telaCheia === "boolean" && d.telaCheia !== raiz.classList.contains("cheia")) alterna(d.telaCheia, false); });
+    addEventListener("keydown", (ev) => { if (ev.key === "Escape" && raiz.classList.contains("cheia")) alterna(false); });
+    raiz.appendChild(bc);
+  }
   {
     const b = raiz.querySelector(".t360-rot");
     let tm = 0;
@@ -201,6 +225,8 @@ async function criar({
     css.textContent = `
     .t360{position:absolute;inset:0;overflow:hidden;background:#111;touch-action:none;user-select:none;font:14px/1.3 system-ui,sans-serif}
     .t360-cv{width:100%;height:100%;display:block;cursor:grab}
+    .t360-cheia{position:absolute;left:12px;top:108px;z-index:6;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border:1px solid rgba(255,255,255,.55);border-radius:999px;background:rgba(0,0,0,.55);color:#fff;font:600 13px/1 system-ui,sans-serif;cursor:pointer}
+    .t360-cheia span{font-size:15px}.t360.cheia .t360-cheia{background:rgba(0,0,0,.75)}
     .t360-cv.arrastando{cursor:grabbing}.t360-cv.alvo{cursor:pointer}
     .t360-rot{position:absolute;left:12px;bottom:12px;display:flex;align-items:center;gap:8px;max-width:calc(100% - 24px);min-height:24px;padding:3px;border:0;border-radius:999px;background:rgba(0,0,0,.45);color:#fff;font:11px/1.3 system-ui,sans-serif;text-align:left;cursor:pointer}
     .t360-rot-i{flex:none;width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,.7);display:grid;place-items:center;font:italic 600 11px Georgia,serif}
@@ -550,7 +576,7 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
   cv.addEventListener("pointerup", solta);
   cv.addEventListener("pointercancel", solta);
   cv.addEventListener("wheel", (ev) => {
-    if (EMBUTIDO && !ev.ctrlKey) return;
+    if (EMBUTIDO && !ev.ctrlKey && !raiz.classList.contains("cheia")) return;
     ev.preventDefault();
     fov = Math.max(35, Math.min(95, fov + ev.deltaY * 0.05));
     aplicaCam();
@@ -991,9 +1017,37 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
         perf,
         gm,
         ativoEm: (id) => !falhou && !(VG && VG.cobre(id)) && !!(PTS[id].camadas && PTS[id].camadas.fora) && !!geoDoPonto(id), // E0: no Google tiles where the generated view is
+        refDe(id) {   // the Google eye of a point (geodetic, with the unit's floor)
+          const g0 = geoDoPonto(id);
+          const g = g0.porUnidade ? g0 : { ...g0, h: g0.h + (andar != null && g0.andar_ref != null ? (andar - g0.andar_ref) * (g0.por_andar || 2.81) : 0) };
+          return { ...g, ajuste: window.__g3dAjuste || g.ajuste };
+        },
+        // 26/11 (owner: "a cada ponto ela carrega a cidade de novo, eu falei que não quero"): phone photo mode -> the window masks of the
+        // other points are read once and handed to the view, which photographs those points in the background after the first one
+        fundoPontos() {
+          if (!gm.MODO_FOTO || !vista.definirPontosFundo || (andar != null && final != null)) return;   // one key per unit (Upper): one photo
+          const outros = man.pontos.filter((p) => p.id !== estado.ponto && this.ativoEm(p.id));
+          Promise.all(outros.map(async (p) => {
+            try {
+              const blob = await (await fetch(base + p.camadas.fora.arq)).blob();
+              const img = await createImageBitmap(blob, { imageOrientation: "flipY", colorSpaceConversion: "none", premultiplyAlpha: "none" });   // as render-mix decodes it
+              const ref = this.refDe(p.id);
+              return { id: p.id, chave: [ref.lat, ref.lon, ref.h, ref.rumo].join("|"), ref, img };
+            } catch (e) {
+              return null;
+            }
+          })).then((l) => {
+            if (fechado || falhou) return;
+            const ok = l.filter(Boolean);
+            vista.definirPontosFundo(ok);
+            for (const p of ok) if (p.img.close) p.img.close();
+          });
+        },
         aposPintar(id, e) {
           if (!this.ativoEm(id)) return;
-          if (atual2 !== null && atual2 !== id && !gm.MODO_FOTO) {
+          // 26/11 (owner: the city must not load again at each point): MORADIA's rooms are metres apart, the blocks of the city already
+          // loaded are the same -> the live view goes on from the new eye with no fade-out and no second loading bar
+          if (atual2 !== null && atual2 !== id && !gm.MODO_FOTO && !MORADIA) {
             if (vista.recomeca) vista.recomeca();   // same as the Upper module (anon 21:26)
             else {
               vista.pronto = false;
@@ -1001,9 +1055,7 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
               vista._quieto = 0;
             }
           }
-          const g0 = geoDoPonto(id);
-          const g = g0.porUnidade ? g0 : { ...g0, h: g0.h + (andar != null && g0.andar_ref != null ? (andar - g0.andar_ref) * (g0.por_andar || 2.81) : 0) };
-          vista.ref = { ...g, ajuste: window.__g3dAjuste || g.ajuste };
+          vista.ref = this.refDe(id);
           vista.unidadeChave = andar != null && final != null ? `${andar}-${final}` : null;
           vista.ligaNaCena();
           mat.uniforms.tM.value = e.mix.mat.uniforms.tFora.value;
@@ -1012,7 +1064,7 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
           vista.definirMascara(mat.uniforms.tM.value && mat.uniforms.tM.value.image);
           const el = e.mix.ultimo && e.mix.ultimo.sol ? e.mix.ultimo.sol.el : 20;
           sess.definirLuz(el);
-          if (MORADIA && estado.luzes.cidade === false && sess.recorte) sess.recorte.noite.value = 0;   // 'Luzes da cidade' off = only the lit windows go
+          // 26/11 (owner): the 'Cidade' light button is gone (it changed nothing on the phone): the city's lit windows follow the hour only
           // 27/10 round 3: the tower now stands on a park (Parque do Povo) - at night the park below has no lit windows or street pools and read
           // as a black hole (median 16.8 sRGB luma under the railing vs 29 on the Upper balcony at 21:00); manifest cena.noiteGoogleGanho lifts
           // only the night base of the Google tiles (faded in with the night, 1 by day), so the park reads as a dark park
@@ -1231,6 +1283,7 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
       };
       window.__g3dVista = G;
       G.aposPintar(estado.ponto, esfera(estado.ponto));
+      G.fundoPontos();
       vista.acordar();
       desenha();
     } catch (err) {

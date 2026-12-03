@@ -500,6 +500,21 @@ function iniciarGoogle() {
   })();
   return sessao;
 }
+// the glass directions of a window mask (R channel; the image as the tour decodes it: createImageBitmap flipY, row 0 = bottom)
+function dirsDaImagem(img) {
+  const W = 256, H = 128, c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, W, H);
+  const px = g.getImageData(0, 0, W, H).data, out = [];
+  for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
+    if (px[(r * W + k) * 4] < 64) continue;
+    const phi = (k + 0.5) / W * 2 * Math.PI, th = Math.PI * (1 - (r + 0.5) / H);
+    out.push(Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th));
+  }
+  return new Float32Array(out);
+}
 class VistaGoogle {
   constructor(renderer, s, ref, aoMudar) {
     this.r = renderer;
@@ -527,9 +542,9 @@ class VistaGoogle {
     const { lat, lon, h, ajuste } = this.ref;
     this.matriz = matrizLocal(lat, lon, h, ajuste && ajuste.enu || []);
   }
-  dirParaL(dx, dy, dz) {
+  dirParaL(dx, dy, dz, ref = this.ref) {
     const f = -dx, r = -dz;
-    const b = (this.ref.rumo + (this.ref.ajuste && this.ref.ajuste.rumo || 0)) * Math.PI / 180;
+    const b = (ref.rumo + (ref.ajuste && ref.ajuste.rumo || 0)) * Math.PI / 180;
     const E = Math.sin(b) * f + Math.sin(b + Math.PI / 2) * r, N = Math.cos(b) * f + Math.cos(b + Math.PI / 2) * r;
     return new THREE.Vector3(E, dy, -N);
   }
@@ -559,18 +574,7 @@ class VistaGoogle {
   definirMascara(img) {
     if (!img || img === this.mascaraFonte) return;
     this.mascaraFonte = img;
-    const W = 256, H = 128, c = document.createElement("canvas");
-    c.width = W;
-    c.height = H;
-    const g = c.getContext("2d", { willReadFrequently: true });
-    g.drawImage(img, 0, 0, W, H);
-    const px = g.getImageData(0, 0, W, H).data, out = [];
-    for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
-      if (px[(r * W + k) * 4] < 64) continue;
-      const phi = (k + 0.5) / W * 2 * Math.PI, th = Math.PI * (1 - (r + 0.5) / H);
-      out.push(Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th));
-    }
-    this.dirs = new Float32Array(out);
+    this.dirs = dirsDaImagem(img);
   }
   definirVidro(img) {
     if (!img || img === this.vidroFonte) return;
@@ -702,22 +706,21 @@ class VistaGoogle {
     if (st && (st.queued + st.downloading + st.parsing > 0 || this.s.tiles.loadProgress < 1)) this.acordar();
     this.atualizaCredito();
   }
-  facesDaJanela() {
-    const out = [], d = this.dirs, v = new THREE.Vector3();
+  facesDaJanela(d = this.dirs, C = this._camTela, ref = this.ref) {   // 26/11: also for a background point (its glass, no tour camera)
+    const out = [], v = new THREE.Vector3();
     for (let i = 0; i < 6; i++) {
       const cam = this.foto.cams[i];
       let n = 0;
       if (d) for (let k = 0; k < d.length; k += 3) {
-        v.copy(this.dirParaL(d[k], d[k + 1], d[k + 2])).multiplyScalar(100).project(cam);
+        v.copy(this.dirParaL(d[k], d[k + 1], d[k + 2], ref)).multiplyScalar(100).project(cam);
         if (v.z < 1 && v.z > -1 && Math.abs(v.x) <= 1.02 && Math.abs(v.y) <= 1.02) n++;
       }
       else n = 1;
       let m = 0;
-      const C = this._camTela;
       if (C && d) {
         const me = C.matrixWorldInverse.elements, pe = C.projectionMatrix.elements;
         for (let k = 0; k < d.length; k += 3) {
-          v.copy(this.dirParaL(d[k], d[k + 1], d[k + 2])).multiplyScalar(100).project(cam);
+          v.copy(this.dirParaL(d[k], d[k + 1], d[k + 2], ref)).multiplyScalar(100).project(cam);
           if (!(v.z < 1 && v.z > -1 && Math.abs(v.x) <= 1.02 && Math.abs(v.y) <= 1.02)) continue;
           const x = d[k], y = d[k + 1], z = d[k + 2];
           const vx = me[0] * x + me[4] * y + me[8] * z, vy = me[1] * x + me[5] * y + me[9] * z, vz = me[2] * x + me[6] * y + me[10] * z;
@@ -731,10 +734,154 @@ class VistaGoogle {
     out.sort((a, b) => b[2] - a[2] || b[1] - a[1]);
     // 25/11: with the tour camera known, only the faces whose glass is on screen (at least 1 sample); the rest come when the visitor
     // turns to them (passoFoto). Before the camera is known: all, by amount of glass (old rule).
-    const tela = this._camTela && SO_RAPIDA ? out.filter((x) => x[2] > 0) : out;
+    const tela = C && SO_RAPIDA ? out.filter((x) => x[2] > 0) : out;
     return (tela.length ? tela : out).slice(0, 4).map((x) => x[0]);
   }
+  // 26/11: a stored face. In the one-pass mode it has no depth buffer (the face is drawn in a scratch target with depth and copied in,
+  // _pintaFace), so keeping every point of the tour costs about half the memory: mid phone 1536 + 1024 px = 13.6 MB a face, top 2048 x 2 = 32 MB
+  _alvoFoto(lado) {
+    const c = new THREE.WebGLRenderTarget(lado, lado, { type: THREE.UnsignedByteType, generateMipmaps: false, depthBuffer: !SO_RAPIDA });
+    c.texture.colorSpace = THREE.SRGBColorSpace;
+    c.texture.minFilter = c.texture.magFilter = THREE.LinearFilter;
+    return c;
+  }
+  _pintaFace(cam, al) {
+    const r = this.r, cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha(), ant = r.getRenderTarget();
+    const R = this.s.recorte, luz0 = R.luz.value.clone(), noite0 = R.noite.value, grade0 = R.grade.value.clone();
+    r.setClearColor(0, 0);
+    this._semFantasma();
+    for (const [rt, lado, liga] of [[al.A, FOTO_LADO, true], [al.W, FOTO_LADO_W, false]]) {
+      if (liga) {
+        R.luz.value.set(1, 1, 1);
+        R.noite.value = 0;
+        R.grade.value.set(1, 1, 1, 0.18);
+      } else {
+        R.luz.value.set(0, 0, 0);
+        R.noite.value = 1;
+      }
+      if (!this._rasc || this._rasc.width !== lado) {
+        if (this._rasc) this._rasc.dispose();
+        this._rasc = new THREE.WebGLRenderTarget(lado, lado, { type: THREE.UnsignedByteType, generateMipmaps: false, depthBuffer: true });
+        this._rasc.texture.colorSpace = THREE.SRGBColorSpace;
+        this._rasc.texture.minFilter = this._rasc.texture.magFilter = THREE.NearestFilter;
+      }
+      r.setRenderTarget(this._rasc);
+      r.clear();
+      r.render(this.s.escena, cam);
+      if (!this._copiaF) {
+        const m = new THREE.ShaderMaterial({
+          uniforms: { t: { value: null } },
+          depthTest: false,
+          depthWrite: false,
+          blending: THREE.NoBlending,
+          toneMapped: false,
+          vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+          fragmentShader: "uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = texture2D(t, vUv);\n#include <colorspace_fragment>\n}"
+        });
+        const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m);
+        q.frustumCulled = false;
+        const cena = new THREE.Scene();
+        cena.add(q);
+        this._copiaF = { cena, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), m };
+      }
+      this._copiaF.m.uniforms.t.value = this._rasc.texture;
+      rt.scissorTest = false;
+      rt.viewport.set(0, 0, lado, lado);
+      r.setRenderTarget(rt);
+      r.clear();
+      r.render(this._copiaF.cena, this._copiaF.cam);
+    }
+    R.luz.value.copy(luz0);
+    R.noite.value = noite0;
+    R.grade.value.copy(grade0);
+    r.setRenderTarget(ant);
+    r.setClearColor(cc, ca);
+  }
+  _soltaRasc() {
+    if (this._rasc) {
+      this._rasc.dispose();
+      this._rasc = null;
+    }
+  }
+  // 26/11: the other points of the tour (tour360 hands them in once the city is up): [{ chave, ref, dirs }]
+  definirPontosFundo(lista) {
+    this.fundo = (lista || []).filter((p) => p && p.chave && p.ref && (p.dirs || p.img)).map((p) => p.dirs ? p : { ...p, dirs: dirsDaImagem(p.img) });
+    this.acordar();
+  }
+  _fundoPendente() {
+    return SO_RAPIDA && (!!this._fF || !!(this.fundo && this.fundo.some((p) => p.chave !== (this.foto && this.foto.chave) && !this.fotos.has(p.chave))));
+  }
+  _fimDaCaptura() {
+    if (capacidade().nivel === "topo") this.restauraCache();
+    else this.soltaCache();
+    this._soltaRasc();
+    try {
+      localStorage.removeItem(chaveLocal("tabela3d-foto-ativa"));
+    } catch (e) {
+    }
+  }
+  // one step of the background photo of another point (same quick pass, same error, same faces rule without the tour camera: the faces
+  // with glass, up to 4). Runs only while the visible point is done; the visible point always comes first.
+  _passoFundo() {
+    const F2 = this.foto, agora = performance.now();
+    if (!this._fF) {
+      let p = null;
+      while (this.fundo && this.fundo.length) {
+        const c = this.fundo.shift();
+        if (c.chave !== F2.chave && !this.fotos.has(c.chave)) {
+          p = c;
+          break;
+        }
+      }
+      if (!p) return false;
+      const ref = p.ref, faces = this.facesDaJanela(p.dirs, null, ref);
+      if (!faces.length) return true;
+      this._fF = { chave: p.chave, ref, matriz: matrizLocal(ref.lat, ref.lon, ref.h, ref.ajuste && ref.ajuste.enu || []), faces, k: 0, nRapido: 0, i: 0,
+        tR0: agora, t0: agora, quietosR: 0, semFilaR: 0, reg: 0, feito: false, log: [], fila: null, extras: false, fundo: false, ordenado: true, tVer: 0, prog: 0,
+        alvos: faces.map(() => ({ A: this._alvoFoto(FOTO_LADO), W: this._alvoFoto(FOTO_LADO_W) })),
+        mats: faces.map((f) => new THREE.Matrix4().multiplyMatrices(F2.cams[f].projectionMatrix, F2.cams[f].matrixWorldInverse)), limpos: new Set(), dirsVistos: p.dirs };
+    }
+    const B = this._fF, t2 = this.s.tiles, fr = B.nRapido, base2 = F2.cams[B.faces[fr]];
+    if (!this._selF) this._selF = new THREE.PerspectiveCamera(90, 1, 3, RAIO);
+    const cam2 = this._selF;
+    cam2.quaternion.copy(base2.quaternion);
+    cam2.position.set(0, 0, 0);
+    cam2.up.copy(base2.up);
+    cam2.updateProjectionMatrix();
+    cam2.updateMatrixWorld(true);
+    this.s.tomar(this, this.s.escena, B.matriz, cam2, ERRO_RAPIDO);
+    this._planosAplica();
+    if (t2.cameras.length !== 1 || t2.cameras[0] !== cam2) {
+      for (const c of [...t2.cameras]) t2.deleteCamera(c);
+      t2.setCamera(cam2);
+    }
+    t2.setResolution(cam2, FOTO_LADO, FOTO_LADO);
+    this.s.escena.updateMatrixWorld(true);
+    t2.update();
+    const st2 = t2.stats, pend2 = st2.queued + st2.downloading + st2.parsing, tempo2 = agora - B.tR0;
+    B.semFilaR = pend2 === 0 ? B.semFilaR + 1 : 0;
+    B.quietosR = pend2 === 0 && (t2.loadProgress === void 0 || t2.loadProgress >= 1 || B.semFilaR >= 30) ? B.quietosR + 1 : 0;
+    if (B.quietosR >= 3 && tempo2 > 150 || tempo2 > 12e4) {
+      this._pintaFace(cam2, B.alvos[fr]);
+      B.log.push({ f: B.faces[fr], rapido: true, fundo: true, ms: Math.round(tempo2), vis: st2.visible });
+      B.nRapido++;
+      B.i = B.nRapido;
+      B.tR0 = agora;
+      B.quietosR = 0;
+      B.semFilaR = 0;
+      if (B.nRapido >= B.faces.length) {
+        B.feito = true;
+        B.prog = 1;
+        this.fotos.set(B.chave, B);
+        this._fF = null;
+        if (typeof window !== "undefined") window.__g3dFundo = [...this.fotos.keys()];
+      }
+    }
+    this.acordar();
+    return true;
+  }
   passoFoto() {
+    if (!this.fotos) this.fotos = /* @__PURE__ */ new Map();
     if (!this.foto) {
       const eixos = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], ups = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 1, 0]];
       const cams = eixos.map((e, i) => {
@@ -748,12 +895,7 @@ class VistaGoogle {
     }
     const F2 = this.foto, ref = this.ref, agora = performance.now();
     const chave = this.unidadeChave || [ref.lat, ref.lon, ref.h, ref.rumo].join("|");
-    const alvo = (lado) => {
-      const c = new THREE.WebGLRenderTarget(lado, lado, { type: THREE.UnsignedByteType, generateMipmaps: false, depthBuffer: true });
-      c.texture.colorSpace = THREE.SRGBColorSpace;
-      c.texture.minFilter = c.texture.magFilter = THREE.LinearFilter;
-      return c;
-    };
+    const alvo = (lado) => this._alvoFoto(lado);
     if (chave === F2.chave && this.dirs !== F2.dirsVistos) {
       F2.dirsVistos = this.dirs;
       const falta = this.facesDaJanela().filter((f) => !F2.faces.includes(f)).slice(0, 4 - F2.faces.length);
@@ -787,9 +929,52 @@ class VistaGoogle {
         }
       }
     }
+    // 26/11 (owner: "a cada ponto ela carrega a cidade de novo, eu falei que não quero"): the photo of every point is kept for the whole
+    // visit (this.fotos, by point) and the other points of the tour are photographed in the background after the first one (_passoFundo),
+    // so walking to another room shows its city at once, with no second loading. A point comes back from the store exactly as it was taken.
+    if (chave !== F2.chave && SO_RAPIDA) {
+      if (F2.chave != null && F2.alvos.length && (F2.feito || F2.nRapido > 0)) {
+        const { cams: _c, sel: _s, selR: _r, ...guardado } = F2;
+        this.fotos.set(F2.chave, guardado);
+        F2.alvos = [];
+        F2.mats = [];
+      }
+      let volta = this.fotos.get(chave);
+      if (!volta && this._fF && this._fF.chave === chave) {   // the background was taking this very point: it goes on in the foreground
+        volta = this._fF;
+        this._fF = null;
+      }
+      if (volta) {
+        this.fotos.delete(chave);
+        for (const a of F2.alvos) {
+          a.A.dispose();
+          a.W.dispose();
+        }
+        Object.assign(F2, volta);
+        F2.dirsVistos = this.dirs;
+        F2.tR0 = F2.t0 = agora;
+        F2.quietosR = F2.semFilaR = 0;
+        F2.tVer = 0;
+        if (!F2.feito) {   // a point taken only in part: the rest of it now, with the capture cache
+          this.restauraCache();
+          const c = this.s.tiles.lruCache;
+          this._guardaCache();
+          c.minBytesSize = 0;
+          c.unloadPercent = 1;
+          c.maxBytesSize = Math.max(c.maxBytesSize, FOTO_MB);
+        }
+        if (F2.nRapido > 0) {
+          this.pronto = true;
+          this.tPronto = agora - 800;   // full strength at once: nothing to fade in, the city is already there
+        } else this.pronto = false;
+        this.atualizaCredito();
+      }
+    }
     if (chave !== F2.chave) {
       F2.chave = chave;
       F2.dirsVistos = this.dirs;
+      F2.ordenado = false;
+      F2.tVer = 0;
       F2.matriz = this.matriz.clone();
       F2.faces = this.facesDaJanela();
       F2.k = 0;
@@ -877,7 +1062,27 @@ class VistaGoogle {
       if (!F2.faces.length && !F2.feito) {
         F2.feito = true;
       }
+      if (F2.feito && SO_RAPIDA && (this._fundoPendente() || this._capturaAberta)) {   // 26/11: then the other points, one face per step
+        if (!this._capturaAberta) {
+          this.restauraCache();
+          const c = this.s.tiles.lruCache;
+          this._guardaCache();
+          c.minBytesSize = 0;
+          c.unloadPercent = 1;
+          c.maxBytesSize = Math.max(c.maxBytesSize, FOTO_MB);
+          this._capturaAberta = true;
+        }
+        if (!this._passoFundo() && !this._fF && !this._fundoPendente()) {
+          this._capturaAberta = false;
+          this._fimDaCaptura();
+        }
+      }
       return;
+    }
+    if (this._fF) {   // 26/11: the visible point took the tiles over: the background face waits for its own blocks again
+      this._fF.quietosR = 0;
+      this._fF.semFilaR = 0;
+      this._fF.tR0 = agora;
     }
     this.planosPreparar();
     if (this.planos && this.planos.estado !== "pronto" && this.planos.estado !== "off") {
@@ -921,7 +1126,8 @@ class VistaGoogle {
         const R = this.s.recorte, luz0 = R.luz.value.clone(), noite0 = R.noite.value, grade0 = R.grade.value.clone();
         r.setClearColor(0, 0);
         this._semFantasma();
-        for (const [rt, lado, liga] of [[al.A, FOTO_LADO, true], [al.W, FOTO_LADO_W, false]]) {
+        if (SO_RAPIDA) this._pintaFace(cam2, al);   // 26/11: stored face without depth (see _alvoFoto)
+        else for (const [rt, lado, liga] of [[al.A, FOTO_LADO, true], [al.W, FOTO_LADO_W, false]]) {
           if (liga) {
             R.luz.value.set(1, 1, 1);
             R.noite.value = 0;
@@ -957,12 +1163,8 @@ class VistaGoogle {
         if (SO_RAPIDA && F2.nRapido >= F2.faces.length) {   // 25/11: done after the quick pass (see ERRO_RAPIDO)
           F2.feito = true;
           STATUS.tiles = st2.visible || 0;
-          if (capacidade().nivel === "topo") this.restauraCache();
-          else this.soltaCache();
-          try {
-            localStorage.removeItem(chaveLocal("tabela3d-foto-ativa"));
-          } catch (e) {
-          }
+          if (this._fundoPendente()) this._capturaAberta = true;   // 26/11: the tiles stay for the other points (same blocks of the city)
+          else this._fimDaCaptura();
         }
       }
       this.acordar();
@@ -1531,6 +1733,14 @@ class VistaGoogle {
       }
       this.foto = null;
     }
+    for (const g of [...(this.fotos ? this.fotos.values() : []), ...(this._fF ? [this._fF] : [])]) for (const a of g.alvos) {   // 26/11: the stored points
+      a.A.dispose();
+      a.W.dispose();
+    }
+    if (this.fotos) this.fotos.clear();
+    this._fF = null;
+    this.fundo = [];
+    this._soltaRasc();
     this._soltaMS();
     this.planosLimpa();
     try {
