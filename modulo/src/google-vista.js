@@ -29,12 +29,19 @@ const ERRO_360 = typeof location !== "undefined" && +new URLSearchParams(locatio
 const RAIO = typeof location !== "undefined" && +new URLSearchParams(location.search).get("graio") || 2e4;
 const QS_FOTO = typeof location !== "undefined" ? new URLSearchParams(location.search).get("gfoto") : null;
 const MODO_FOTO = QS_FOTO === "1" || QS_FOTO !== "0" && (capacidade().movel || capacidade().nivel !== "topo");
-const ERRO_FOTO = +(typeof location !== "undefined" && new URLSearchParams(location.search).get("gferr")) || (capacidade().nivel === "topo" ? 6 : 14);
+const ERRO_FOTO = +(typeof location !== "undefined" && new URLSearchParams(location.search).get("gferr")) || (capacidade().nivel === "topo" ? 6 : 18);   // 03/12: 14 -> 18 on phones (same look, 1.7 -> 1.0 GB per visit with the 420 MB photo budget)
 const FOTO_LADO = capacidade().nivel === "topo" ? 2048 : 1536;
 const FOTO_LADO_W = capacidade().nivel === "topo" ? 2048 : 1024;
 const FOTO_MIN = +(typeof location !== "undefined" && new URLSearchParams(location.search).get("gfmin")) || 99999;
-const FOTO_MB = (+(typeof location !== "undefined" && new URLSearchParams(location.search).get("gfmb")) || (capacidade().nivel === "topo" ? capacidade().movel ? 900 : 1500 : capacidade().tilesMB)) * 1048576;
+// 03/12 (VER-POSD 17a on the MORADIA copy): during the photo only, iPhone / mid phones get 420 MB instead of their 240-260 MB live budget
+// (a quarter face looking down used 688 tiles; the full cache refused the rest -> melted region); back to the live budget at the end.
+const FOTO_MB = (+(typeof location !== "undefined" && new URLSearchParams(location.search).get("gfmb")) || (capacidade().nivel === "topo" ? capacidade().movel ? 900 : 1500 : capacidade().nivel === "ios" || capacidade().nivel === "medio" ? 420 : capacidade().tilesMB)) * 1048576;
 const FOTO_N = +(typeof location !== "undefined" && new URLSearchParams(location.search).get("gfn")) || (capacidade().nivel === "topo" ? 4 : 2);
+// 03/12 (owner request; the iPhone / mid phones showed melted buildings): with a 240-260 MB tile budget a whole
+// 90-degree face at the photo error does not fit, the renderer stops refining when the cache is full and the face is painted from coarse
+// tiles. Those phones now take each face in SUB x SUB regions (same pixels per degree, a quarter of the tiles at a time). ?gsub= overrides.
+const FOTO_SUB = +(typeof location !== "undefined" && new URLSearchParams(location.search).get("gsub")) || (capacidade().tilesMB < 600 ? 2 : 1);
+const FOTO_MIN_REG = FOTO_LADO / 8;   // 03/12: a region whose tiles the full cache still refuses splits in 4, down to 1/8 of the face
 const RAPIDO = !(typeof location !== "undefined" && new URLSearchParams(location.search).get("gfr") === "0");
 // 25/11 (owner approved): the window photo is ONE pass. Measured on the balcony (varanda), phone 390x844: the old second, detailed pass
 // (error 6 at 2048 px per face) downloaded 2.0-2.35 GB in 5-7 min at 100 Mbit/s for a picture next to identical to the quick pass
@@ -1539,6 +1546,9 @@ class VistaGoogle {
       F2.faces = this.facesDaJanela();
       F2.k = 0;
       F2.nRapido = RAPIDO ? 0 : 99;
+      F2.regs = null;   // 03/12 (VER-POSD 17a): the region queue of the point left behind does not carry over
+      F2.pintou = 0;
+      F2.libera = 0;
       F2.i = 0;
       F2.tR0 = agora;
       F2.quietosR = 0;
@@ -1579,7 +1589,7 @@ class VistaGoogle {
         c.maxBytesSize = Math.max(c.maxBytesSize, FOTO_MB);
       }
     }
-    if (SO_RAPIDA && this._camTela && F2.nRapido === 0 && !F2.ordenado) {   // 25/11: the first face captured is the one on screen
+    if (SO_RAPIDA && this._camTela && F2.nRapido === 0 && !F2.ordenado && !F2.pintou) {   // 25/11: the first face captured is the one on screen
       F2.ordenado = true;
       const nova = this.facesDaJanela().filter((f) => F2.faces.includes(f));
       if (nova.length) {
@@ -1645,7 +1655,9 @@ class VistaGoogle {
       cam2.quaternion.copy(base2.quaternion);
       cam2.position.set(0, 0, 0);
       cam2.up.copy(base2.up);
-      cam2.clearViewOffset();
+      const rgR = SO_RAPIDA ? this._regAtual(F2) : { x: 0, y: 0, w: L0 };
+      if (rgR.w < L0) cam2.setViewOffset(L0, L0, rgR.x, rgR.y, rgR.w, rgR.w);
+      else cam2.clearViewOffset();
       cam2.updateProjectionMatrix();
       cam2.updateMatrixWorld(true);
       this.s.tomar(this, this.s.escena, F2.matriz || this.matriz, cam2, ERRO_RAPIDO);
@@ -1654,13 +1666,23 @@ class VistaGoogle {
         for (const c of [...t2.cameras]) t2.deleteCamera(c);
         t2.setCamera(cam2);
       }
-      t2.setResolution(cam2, L0, L0);
+      t2.setResolution(cam2, rgR.w, rgR.w);
       this.s.escena.updateMatrixWorld(true);
       t2.update();
       const st2 = t2.stats, pend2 = st2.queued + st2.downloading + st2.parsing, tempo2 = agora - F2.tR0;
       F2.semFilaR = pend2 === 0 ? (F2.semFilaR || 0) + 1 : 0;
       F2.quietosR = pend2 === 0 && (t2.loadProgress === void 0 || t2.loadProgress >= 1 || F2.semFilaR >= 30) ? (F2.quietosR || 0) + 1 : 0;
       F2.prog = Math.min(0.99, (fr + 0.5) / F2.faces.length) * (SO_RAPIDA ? 1 : 0.5);
+      if (F2.quietosR >= 3 && tempo2 > 150 && SO_RAPIDA && tempo2 <= 12e4) {   // 03/12: quiet with refused tiles -> free and load again, or 4 smaller regions
+        const dec = this._regDecide(F2, rgR);
+        if (dec !== "pinta") {
+          F2.log.push({ f: F2.faces[fr], reg: [rgR.x, rgR.y, rgR.w], [dec]: true, ms: Math.round(tempo2) });
+          if (dec === "divide") F2.tR0 = agora;
+          F2.quietosR = 0; F2.semFilaR = 0;
+          this.acordar();
+          return;
+        }
+      }
       if (F2.quietosR >= 3 && tempo2 > 150 || tempo2 > (SO_RAPIDA ? 12e4 : 15e3)) {   // 25/11: no cut at 15 s (half-loaded face = blocks in the horizon)
         const r = this.r, cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha(), ant = r.getRenderTarget(), al = F2.alvos[fr];
         const R = this.s.recorte, luz0 = R.luz.value.clone(), noite0 = R.noite.value, grade0 = R.grade.value.clone();
@@ -1679,15 +1701,31 @@ class VistaGoogle {
           rt.scissorTest = false;
           rt.viewport.set(0, 0, lado, lado);
           r.setRenderTarget(rt);
-          r.clear();
+          if (!F2.pintou) r.clear();
+          if (rgR.w < L0) {   // 03/12: region rect (y from the top, as setViewOffset); the target's origin is bottom-left
+            const e = lado / L0, ls = Math.round(rgR.w * e), x = Math.round(rgR.x * e), y = lado - Math.round(rgR.y * e) - ls;
+            rt.viewport.set(x, y, ls, ls); rt.scissor.set(x, y, ls, ls); rt.scissorTest = true; r.setRenderTarget(rt);
+            if (F2.pintou) r.clear();
+          }
           r.render(this.s.escena, cam2);
+          rt.scissorTest = false;
+          rt.viewport.set(0, 0, lado, lado);
         }
         R.luz.value.copy(luz0);
         R.noite.value = noite0;
         R.grade.value.copy(grade0);
         r.setRenderTarget(ant);
         r.setClearColor(cc, ca);
-        F2.log.push({ f: F2.faces[fr], rapido: true, ms: Math.round(tempo2), vis: st2.visible });
+        F2.log.push({ f: F2.faces[fr], reg: [rgR.x, rgR.y, rgR.w], rapido: true, ms: Math.round(tempo2), vis: st2.visible, recusadas: st2.refused || 0 });
+        if (SO_RAPIDA) {
+          F2.pintou = (F2.pintou || 0) + 1; F2.libera = 0; F2.regs.shift();
+          if (F2.regs.length) {   // next region of the same face (03/12)
+            F2.tR0 = agora; F2.quietosR = 0; F2.semFilaR = 0;
+            this.acordar();
+            return;
+          }
+          F2.regs = null;
+        }
         F2.nRapido++;
         F2.tR0 = agora;
         F2.quietosR = 0;
@@ -2091,6 +2129,26 @@ class VistaGoogle {
   _guardaCache() {
     const c = this.s.tiles.lruCache;
     if (!this._cache0) this._cache0 = { min: c.minBytesSize, max: c.maxBytesSize, pct: c.unloadPercent };
+  }
+  // 03/12: region queue of one face (regs / pintou / libera on the photo object). Grid FOTO_SUB x FOTO_SUB.
+  _regAtual(o) {
+    if (!o.regs || !o.regs.length) {
+      const w = FOTO_LADO / FOTO_SUB; o.regs = [];
+      for (let j = 0; j < FOTO_SUB; j++) for (let i = 0; i < FOTO_SUB; i++) o.regs.push({ x: i * w, y: j * w, w });
+      o.pintou = 0; o.libera = 0;
+    }
+    return o.regs[0];
+  }
+  // quiet region: "pinta" | "espera" (tiles refused by the full cache: free the unused ones and load again, 3x) | "divide" (4 halves)
+  _regDecide(o, rg) {
+    const c = this.s.tiles.lruCache;
+    if (!((this.s.tiles.stats.refused || 0) > 0)) return "pinta";
+    if ((o.libera || 0) < 3) { o.libera = (o.libera || 0) + 1; c.unloadUnusedContent(); return "espera"; }
+    if (rg.w / 2 < FOTO_MIN_REG) return "pinta";
+    const h = rg.w / 2;
+    o.regs.splice(0, 1, { x: rg.x, y: rg.y, w: h }, { x: rg.x + h, y: rg.y, w: h }, { x: rg.x, y: rg.y + h, w: h }, { x: rg.x + h, y: rg.y + h, w: h });
+    o.libera = 0;
+    return "divide";
   }
   soltaCache() {
     if (capacidade().nivel === "topo") return;

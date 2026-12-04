@@ -39,6 +39,9 @@ uniform vec3 g[7];
 uniform float esc[7];
 uniform float gama;
 uniform float ombro;
+uniform float altoK;
+uniform float altoP;
+uniform float altoS;
 uniform float joelho[7];
 uniform float joelho2[7];
 uniform float gamaL[7];
@@ -204,6 +207,7 @@ void main(){
   if (usaFora > 0.5) x *= mix(1.0, fatorFora, fo); // v4: window exposed on its own
   if (sLoc > 0.0) { vec4 q = texture2D(tLoc, usaChave > 0.5 ? vec2(vUv.x, min(vUv.y * 32.0, 31.5) / 33.0) : vUv); float r = exp2(clamp((lGk - ((q.r + q.b / 255.0) * 20.0 - 16.0)) * sLoc, -1.5, 1.5)); x *= mix(1.0, r, smoothstep(0.05, 0.3, q.g) * (1.0 - fo)); }
   float l = dot(x, vec3(0.2126, 0.7152, 0.0722));
+  if (altoK > 0.0 && altoP < 1.0 && l > altoK) { float u = log(l / altoK), u2 = u * altoP + (1.0 - altoP) * altoS * (1.0 - exp(-u / altoS)), l2 = altoK * exp(u2); x *= l2 / l; l = l2; }   // 03/12 (owner: no blown light anywhere, ever): MORADIA's highlight curve, a power law above a C1 knee: the sunlit white bed keeps its shading
   x *= (1.0 + 1.0 / ombro) / (1.0 + l / ombro);   // soft highlight roll-off; 08/10 Victor: white bed blown in daylight -> stronger shoulder (1.1)
   vec3 o = neutral(x);
   if (veuFora > 0.5 && fo > 0.0) o = mix(o, mix(veuHoriz, veuTopo, smoothstep(0.5, 0.78, vUv.y)), fo); // 21/10 SACADA-GOOGLE-JA
@@ -473,6 +477,9 @@ class MisturaPonto {
         esc: { value: Array(7).fill(1) },
         gama: { value: 2.2 },
         ombro: { value: +new URLSearchParams(location.search).get("ombro") || 1.1 },
+        altoK: { value: 0 },
+        altoP: { value: 1 },
+        altoS: { value: 0.3 },
         joelho: { value: Array(7).fill(0) },
         joelho2: { value: Array(7).fill(0.95) },
         gamaL: { value: Array(7).fill(2.2) },
@@ -928,6 +935,9 @@ void main(){
       VEU.horiz.value.set(...cv.horiz);
     }
     const tDia = Math.min(1, Math.max(0, (el + 2) / 10)), kDia = tDia * tDia * (3 - 2 * tDia);
+    { const qa = (k, d) => { const v = new URLSearchParams(location.search).get(k); const a = v ? v.split(",").map(Number) : null; return a && a.length === 3 && a.every((x) => isFinite(x)) ? a : d; };
+      const aD = qa("altodia", ALTO_DIA_U), aN = qa("altonoite", ALTO_NOITE_U);
+      for (const [i, u] of [[0, "altoK"], [1, "altoP"], [2, "altoS"]]) this.mat.uniforms[u].value = aN[i] + (aD[i] - aN[i]) * kDia; }
     const balanco = (mm, WB, noite) => {
       const yb = lum(mm);
       const w = mm.map((x) => yb > 0 ? (yb / Math.max(x, 1e-9)) ** WB : 1);
@@ -1150,3 +1160,5 @@ export {
   dniLux,
   pesoLuzNoite
 };
+// 03/12: highlight curve [knee, power, knee width in log units] by day and night (MORADIA ALTO_DIA/ALTO_NOITE; tuned on the studio bed)
+const ALTO_DIA_U = [0.6, 0.35, 0.3], ALTO_NOITE_U = [0.8, 0.5, 0.3];
