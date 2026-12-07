@@ -2414,7 +2414,7 @@ void main(){
   float m = texture2D(tM, vUv).r;
   float phi = vUv.x * 6.28318530718, th = 3.14159265359 * (1.0 - vUv.y);
   vec3 d = vec3(cos(phi) * sin(th), cos(th), sin(phi) * sin(th));
-  vec3 ceu = mix(ceuHoriz, ceuTopo, smoothstep(0.5, 0.78, vUv.y));
+  vec3 ceu = mix(ceuHoriz, ceuTopo, smoothstep(0.5, 0.6, vUv.y));
   vec3 rgb = vec3(0.0); float a = 0.0; // premultiplied output (blend ONE, ONE_MINUS_SRC_ALPHA)
   if (m > 0.002 && temJanela > 0.5) { // the window: Google's city where the pano's 'fora' mask is open
     vec4 g; bool ok = true;
@@ -2498,8 +2498,8 @@ function materialSobreposicao() {
       gradeF: { value: new THREE.Vector4(1, 1, 1, 0.18) },
       ombro: { value: new THREE.Vector2(0.6, 0) },
       despre: DESPRE,
-      ceuTopo: { value: new THREE.Vector3(0.12, 0.27, 0.6) },
-      ceuHoriz: { value: new THREE.Vector3(0.55, 0.66, 0.8) }
+      ceuTopo: { value: new THREE.Vector3(0.05, 0.15, 0.46) },
+      ceuHoriz: { value: new THREE.Vector3(0.3, 0.44, 0.7) }
     }
   });
 }
@@ -2507,7 +2507,8 @@ function ceuParaSol(el) {
   const e = Number.isFinite(el) ? el : -20;
   const dia = smooth(-2, 10, e), crep = smooth(-8, 0, e) * (1 - smooth(4, 14, e));
   const L = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);
-  let topo = L([8e-3, 0.012, 0.03], [0.12, 0.27, 0.6], dia), horiz = L([0.02, 0.025, 0.05], [0.55, 0.66, 0.8], dia);
+  // 05/12 (owner: grey sky, 'por um ceu bonito de dia e de noite'): day deeper blue, night navy with a warm city glow at the horizon (same as the MORADIA)
+  let topo = L([3e-3, 7e-3, 0.032], [0.05, 0.15, 0.46], dia), horiz = L([0.042, 0.028, 0.05], [0.3, 0.44, 0.7], dia);
   topo = L(topo, [0.16, 0.2, 0.42], crep * 0.5);
   horiz = L(horiz, [0.85, 0.6, 0.42], crep * 0.45);
   return { topo, horiz };
