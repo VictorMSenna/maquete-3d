@@ -25,9 +25,13 @@ async function iniciarVitrine(app) {
   const longe = Math.round(dist * 1.6);
   // 26/10 &enquadra=centro (portrait only): vertical focal offset = frac x camera distance, frac measured on the pin's window
   const ENQ = qs.get("enquadra") === "centro" && retrato;
-  let frac = 0;
+  // 07/12 landscape (site hero): the title and buttons cover the left ~55 % of the screen and our tower sat behind them; a horizontal
+  // focal offset (frac x distance, measured on the pin like ENQ) puts the pin at LADO_X of the width. &lado=0 turns it off.
+  const LADO = !retrato && qs.get("lado") !== "0";
+  const LADO_X = Math.min(0.85, Math.max(0.5, +qs.get("ladox") || 0.74));
+  let frac = 0, fx = 0;
   const centra = () => {
-    if (ENQ) c.setFocalOffset(0, frac * c.distance, 0, false);
+    if (ENQ || LADO) c.setFocalOffset(fx * c.distance, frac * c.distance, 0, false);
   };
   const enquadra = (d) => {
     c.enabled = false;
@@ -52,7 +56,7 @@ async function iniciarVitrine(app) {
   };
   const doisQuadros = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const calibra = async () => {
-    if (!ENQ || !cena.pontoDaUnidade) return;
+    if (!(ENQ || LADO) || !cena.pontoDaUnidade) return;
     const u = unidadeDoPino();
     if (!u) return;
     const k = 2 * Math.tan(cena.camera.fov * Math.PI / 360) / innerHeight;
@@ -60,9 +64,10 @@ async function iniciarVitrine(app) {
       await doisQuadros();
       const p = cena.pontoDaUnidade(u.id);
       if (!p) return;
-      const dy = p.y - innerHeight / 2;
-      if (Math.abs(dy) < 2) break;
+      const dy = ENQ ? p.y - innerHeight / 2 : 0, dx = LADO ? p.x - LADO_X * innerWidth : 0;
+      if (Math.abs(dy) < 2 && Math.abs(dx) < 2) break;
       frac += dy * k;   // camera-controls: a positive focal offset y moves the picture UP (measured)
+      fx += dx * k;     // and a positive x moves it LEFT (same rule on the camera's right axis)
       centra();
       cena.pedirRender();
     }
@@ -77,7 +82,7 @@ async function iniciarVitrine(app) {
   const fim = () => {
     S.rel.hora(ate);
     enquadra(dist);
-    if (ENQ) calibra().then(() => avisa("noite"));
+    if (ENQ || LADO) calibra().then(() => avisa("noite"));
     else avisa("noite");
     if (qs.get("interativo") === "1") {
       c.minDistance = Math.max(c.minDistance, 140);
