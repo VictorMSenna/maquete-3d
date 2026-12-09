@@ -39,7 +39,8 @@ function corCeu(el) {
   return el > 10 ? [1, 1, 1] : el > -2 ? mix3([1.05, 0.9, 0.85], [1, 1, 1], (el + 2) / 12) : [0.35, 0.45, 0.9];
 }
 function corSol(el) {
-  return el > 20 ? [1, 0.97, 0.92] : mix3([1, 0.62, 0.36], [1, 0.97, 0.92], Math.max(0, el) / 20);
+  // 05/12 (owner: 'parece que o sol e um LED branco'): the direct sun is warm all day (about 4,700 K high, 2,800 K at the horizon); was 0.97/0.92 = neutral white
+  return el > 30 ? [1, 0.88, 0.72] : mix3([1, 0.58, 0.3], [1, 0.88, 0.72], Math.max(0, el) / 30);
 }
 const VERT = "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
 const FRAG = `
@@ -56,6 +57,8 @@ uniform float altoP;
 uniform float altoS;
 uniform float solAltoK;
 uniform float solAltoP;
+uniform float texSol;
+uniform float desfranja;
 uniform float ehCeu[7];
 uniform float gFundo;
 uniform float fundoCap;
@@ -100,6 +103,7 @@ vec3 bilinDec(sampler2D tx, vec2 uv, vec2 ts, float kn, float kn2, float yb, flo
   return mix(mix(a, c, f.x), mix(d, e, f.x), f.y);
 }
 uniform vec3 wb;
+uniform vec3 wbSol;
 uniform float expo;
 uniform float dbR;
 uniform float dbT;
@@ -128,8 +132,11 @@ uniform float pufeNoite;
 uniform vec3 pufeCor;
 uniform float pufeLumP;
 uniform float fatorFora;
+uniform float fatorVar;
+uniform vec2 evLado;
+uniform vec3 brilhoPiso;
 uniform float srgb;
-uniform float veuFora;
+uniform float veuFora; uniform float usaVoile; uniform float voileK; uniform float emenda;
 uniform vec3 veuTopo;
 uniform vec3 veuHoriz;
 uniform sampler2D tAlb;
@@ -196,6 +203,15 @@ vec3 neutral(vec3 c){
   float gg = 1.0 - 1.0 / (desat * (peak - np) + 1.0);
   return mix(c, np * vec3(1.0), gg);
 }
+// 07/12 (owner: 'rebarbas nas divisorias dos vidros e nas cadeiras sobre a cidade'): on a window-edge texel (0 < fora < 1) the render holds the
+// object AND our own outside (sky layer) mixed by coverage; once the city is laid over it, that bright outside stays as a pale rim around every
+// rattan bar, railing and frame. The outside radiance next to the texel (mean of the fully-outside texels within 2 px, all layers) is taken
+// out by coverage before the tone curve, so the edge holds only the object and the city comes in once (google-vista compoeJanela). ?desfranja=0 = before.
+vec3 somaEm(vec2 q){
+  vec3 r = vec3(0.0);
+  ${[0, 1, 2, 3, 4, 5, 6].map((i) => `if (g[${i}].r + g[${i}].g + g[${i}].b > 0.0 && ehLuz[${i}] < 0.5) r += g[${i}] * esc[${i}] * decod(texture2D(t[${i}], q).rgb, joelho[${i}], joelho2[${i}], y2[${i}], ymax[${i}], gamaL[${i}]);`).join("\n  ")}
+  return r;
+}
 void main(){
   vec2 vUvR = modoLum > 1.5 ? refUv + (vUv - 0.5) * refSpan : vUv;   // 28/10: modoLum 2/3 = the white-reference window, linear RGB
   vec3 s = vec3(0.0), sF = vec3(0.0), sDir = vec3(0.0);
@@ -206,17 +222,40 @@ void main(){
 #endif
   vec3 d${i} = pvLin > 0.5 && joelho[${i}] > 0.0 && ehLuz[${i}] > 0.5 ? bilinDec(t[${i}], vUvR, tTam[${i}], joelho[${i}], joelho2[${i}], y2[${i}], ymax[${i}], gamaL[${i}]) : decod(c${i}, joelho[${i}], joelho2[${i}], y2[${i}], ymax[${i}], gamaL[${i}]);
   s += g[${i}] * esc[${i}] * d${i} * (1.0 - ehLuz[${i}] * foR); if (ehCeu[${i}] > 0.5) sF += esc[${i}] * d${i}; }`).join("\n  ")}
+  if (desfranja > 0.0 && usaFora > 0.5 && modoLum < 0.5) {
+    float fE = texture2D(tFora, vUvR).r;
+    if (fE > 0.01 && fE < 0.99) {
+      vec2 px = tTam[0].x > 2.0 ? 1.0 / tTam[0] : vec2(1.0 / 4096.0, 1.0 / 2048.0); vec3 S = vec3(0.0); float W = 0.0;
+      for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+        vec2 q = vUvR + vec2(float(i), float(j)) * px;
+        if (texture2D(tFora, q).r > 0.98) { S += somaEm(q); W += 1.0; }
+      }
+      if (W > 0.0) { float k = fE * desfranja; s = max(s - k * S / W, vec3(0.0)) / max(1.0 - k, 0.25); }
+    }
+  }
+  if (emenda > 0.0) {   // 08/12: the balcony's day layers do not meet at the panorama wrap (yaw 180, 2-3 % step = thin vertical line on the ceiling of the rooms). The two edge columns look at the same surface, so their ratio is pure error: each side takes half of it, fading over ~14 deg
+    float dx = vUvR.x < 0.5 ? vUvR.x : vUvR.x - 1.0, f = emenda * (1.0 - smoothstep(0.0, 0.04, abs(dx)));
+    if (f > 0.0) {
+      vec3 A = vec3(1e-6), B = vec3(1e-6), C = vec3(1e-6); float perto = 1.0 - smoothstep(4.0, 5.0, abs(dx) * 4096.0);   // the last 4 columns of each side carry an error of their own (denoiser border): they are levelled one by one
+      for (int j = -4; j <= 4; j++) {
+        float y = vUvR.y + float(j) * 3.0 / 2048.0; A += somaEm(vec2(5.5 / 4096.0, y)); B += somaEm(vec2(1.0 - 5.5 / 4096.0, y));
+        if (perto > 0.0) C += somaEm(vec2(vUvR.x, y));
+      }
+      vec3 r = clamp(sqrt(B / A), vec3(0.92), vec3(1.087)), lado = pow(dx >= 0.0 ? r : 1.0 / r, vec3(f));
+      s *= perto > 0.0 ? mix(lado, mix(vec3(1.0), clamp(sqrt(A * B) / C, vec3(0.9), vec3(1.11)), emenda), perto) : lado;
+    }
+  }
   if (usaVis > 0.5) {
     vec3 alb = pow(texture2D(tAlb, vUvR).rgb, vec3(2.2));
     vec3 n = normalize(texture2D(tNor, vUvR).rgb * 2.0 - 1.0);
     alb = mix(vec3(dot(alb, vec3(0.2126, 0.7152, 0.0722))), alb, satSol);   // 09/11: sunlit colour is not pure albedo (sheen and gloss wash it)
-    sDir = gDir * alb * max(dot(n, solDir), 0.0) * visSol(vUvR);
+    sDir = gDir * alb * max(dot(n, solDir), 0.0) * visSol(vUvR) * wbSol;   // 07/12: the direct sun keeps its own warmth (wbSol = balance without the sun / global balance)
     s += sDir;
   }
   float fSol = dot(sDir, vec3(0.2126, 0.7152, 0.0722)) / max(dot(s, vec3(0.2126, 0.7152, 0.0722)), 1e-6);   // share of the pixel lit by the direct sun
   vec3 x = s * wb * expo;
   vec2 foP = usaFora > 0.5 ? texture2D(tFora, vUvR).rg : vec2(0.0);
-  float fo = foP.x;
+  float fo = foP.x, fm = fo; float liso = 0.0; if (usaVoile > 0.5) { fm = min(fo + max(foP.y * 2.0 - 1.0, 0.0) * voileK, 1.0); liso = foP.y < 0.48 ? min(foP.y * 2.125, 1.0) : 0.0; foP.y = 0.0; }   // 08/12: fora G (MORADIA has no pouf): 0..120 = flat floor, rug or top seen from above (brilhoPiso acts only there); 128..255 = sheer curtain with the street behind it: by day the Google city shows through the fabric, our own sky stood there
   if (foP.y > 0.0 && modoLum < 0.5 && pufeCor.r > 0.0) {
     float a = foP.y, r = a < 0.999 ? exp(texture2D(tFora, vUvR).b * 6.9078) : 1.0, D = a + (1.0 - a) * r;
     float lp = dot(x, vec3(0.2126, 0.7152, 0.0722));
@@ -234,6 +273,15 @@ void main(){
   if (modoLum > 1.5) { vec3 lv = clamp((log2(max(x, vec3(1e-6))) + 16.0) / 20.0, 0.0, 1.0) * 255.0; gl_FragColor = modoLum > 2.5 ? vec4(fract(lv), 1.0) : vec4(floor(lv) / 255.0, 1.0); return; }   // 28/10: linear RGB, 16 bits per channel over 2 passes
   if (modoLum > 0.5) { float l0 = max(dot(x, vec3(0.2126, 0.7152, 0.0722)), 1e-6); float v = clamp((log2(l0) + 16.0) / 20.0, 0.0, 1.0) * 255.0; gl_FragColor = vec4(floor(v) / 255.0, 1.0 - fo, fract(v), 1.0); return; } // 08/10: 16 bits (R hi + B lo) - 8 bits made rings on smooth walls
   if (usaFora > 0.5) x *= mix(1.0, fatorFora, fo); // v4: window exposed on its own
+  if (usaFora > 0.5 && fatorVar != 1.0 && foP.y <= 0.0) x *= mix(1.0, fatorVar, texture2D(tFora, vUvR).b * (1.0 - fo)); // 08/12: the balcony seen from inside keeps its own exposure (the room's one was 3.5-5.7x higher and turned its floor white)
+  if (evLado.x != 0.0) x *= exp2(evLado.x * smoothstep(0.35, 0.85, 0.5 + 0.5 * cos((vUvR.x - 0.5) * 6.28318530718 - evLado.y)) * (1.0 - fo)); // 08/12: a point between a bright room and a dark hall (entrada): the bright side sits lower, with a wide soft passage
+  if (brilhoPiso.x > 0.0 && usaVis > 0.5 && liso > 0.0) {   // 08/12: polished floor and tops under the window: the sheen of the sky read as a blue-white sheet. There the LIGHT (pixel / albedo) above brilhoPiso.y is pressed and goes back to the colour of the material; the albedo (veins, grain) stays whole. Where = mask by object, 16 rays per pixel (mascara_geo.py): choosing by the pixel's normal speckled the upholstery (VER-POSD 24a)
+    float cima = fo < 0.98 ? liso : 0.0, lb = dot(x, vec3(0.2126, 0.7152, 0.0722));   // a window-edge texel already holds only the object here (desfranja)
+    if (cima > 0.0) {
+      vec3 ab = pow(texture2D(tAlb, vUvR).rgb, vec3(2.2)); float la = dot(ab, vec3(0.2126, 0.7152, 0.0722)), pr = 1.0 - smoothstep(0.01, 0.06, la), lc = max(la, mix(0.12, 0.05, pr)), E = lb / lc;   // pr = black glass (TV, cooktop): the reflection goes down and keeps its own colour
+      if (E > brilhoPiso.y) { float e = 1.0 - brilhoPiso.y / E, l2 = lc * brilhoPiso.y * pow(E / brilhoPiso.y, 1.0 - brilhoPiso.x); x = mix(x, mix(x / lb, ab / max(la, 1e-4), brilhoPiso.z * e * (1.0 - pr)) * l2, cima); }
+    }
+  }
   if (sLoc > 0.0) { vec4 q = texture2D(tLoc, vUvR); float r = exp2(clamp((lG - ((q.r + q.b / 255.0) * 20.0 - 16.0)) * sLoc, -1.5, 1.5)); x *= mix(1.0, r, smoothstep(0.05, 0.3, q.g) * (1.0 - fo)); }
   float l = dot(x, vec3(0.2126, 0.7152, 0.0722));
   if (gFundo > 0.0 && fo < 1.0) {   // 09/11 night floor: the room's dim form, drawn apart from the lamps' white balance, capped, and it gives way where a lamp already lights the pixel
@@ -250,11 +298,17 @@ void main(){
   }
   if (contr != 1.0) { x *= pow(max(l, 1e-6) / 0.18, contr - 1.0); l = dot(x, vec3(0.2126, 0.7152, 0.0722)); }   // 09/11: contrast about 18 % grey (the key is solved through it)
   float aK = altoK * mix(1.0, solAltoK, fSol), aP = mix(altoP, solAltoP, fSol);   // where the sun lights the pixel the knee comes lower and the curve flatter: floor and fabric in the sun keep their texture instead of reading white
-  if (aK > 0.0 && aP < 1.0 && l > aK) { float u = log(l / aK), u2 = u * aP + (1.0 - aP) * altoS * (1.0 - exp(-u / altoS)), l2 = aK * exp(u2); x *= l2 / l; l = l2; }   // 09/11: power-law highlight curve with a C1 knee: the shoulder below tops out at 1 + ombro, so without this a lamp at 2 and at 30 read the same flat white
+  // 07/12 (owner: 'olha o chao dessa varanda', sunlit stone read as a flat cream patch): the highlight curve compressed albedo and light together,
+  // so a 2x stone pattern in the sun came out 1.2x. Where the sun lights the pixel the curve now acts on the LIGHT (pixel / its albedo) and the
+  // albedo is put back after it: the floor keeps its pattern, the patch is as bright as before on average. ?texsol=0 = before.
+  float la = 1.0;
+  if (usaVis > 0.5 && texSol > 0.0 && fSol > 0.0) { vec3 a0 = pow(texture2D(tAlb, vUvR).rgb, vec3(2.2)); la = mix(1.0, clamp(dot(a0, vec3(0.2126, 0.7152, 0.0722)) / 0.45, 0.15, 2.2), texSol * fSol); }
+  float lE = l / la;
+  if (aK > 0.0 && aP < 1.0 && lE > aK) { float u = log(lE / aK), u2 = u * aP + (1.0 - aP) * altoS * (1.0 - exp(-u / altoS)), l2 = aK * exp(u2) * la; x *= l2 / l; l = l2; }   // 09/11: power-law highlight curve with a C1 knee: the shoulder below tops out at 1 + ombro, so without this a lamp at 2 and at 30 read the same flat white
   x *= (1.0 + 1.0 / ombro) / (1.0 + l / ombro);   // soft highlight roll-off; 08/10 review: white bed blown in daylight -> stronger shoulder (1.1)
   vec3 o = neutral(x);
   { float m_ = max(o.r, max(o.g, o.b)); float t_ = smoothstep(0.85, 1.0, m_); o = o + (m_ * mix(vec3(1.0), vec3(1.0, 0.93, 0.8), noiteK * (1.0 - fo)) - o) * t_; }   // 28/10 N10: a clipping highlight goes neutral, not blue-cyan
-  if (veuFora > 0.5 && fo > 0.0) o = mix(o, mix(veuHoriz, veuTopo, smoothstep(0.5, 0.78, vUvR.y)), fo); // 21/10 SACADA-GOOGLE-JA
+  if (veuFora > 0.5 && fm > 0.0) o = mix(o, mix(veuHoriz, veuTopo, smoothstep(0.5, 0.78, vUvR.y)), fm); // 21/10 SACADA-GOOGLE-JA
   if (srgb > 0.5) o = mix(o * 12.92, 1.055 * pow(max(o, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, o));
   gl_FragColor = vec4(o, 1.0);
 }`;
@@ -352,7 +406,8 @@ function mediaVis(tab, minutos) {
 }
 const PRETO = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
 PRETO.needsUpdate = true;
-const VEU = { fora: { value: 0 }, topo: { value: new THREE.Vector3(0.12, 0.27, 0.6) }, horiz: { value: new THREE.Vector3(0.55, 0.66, 0.8) } };
+const BRILHO_PISO = [0.6, 0.4, 0.9];   // [pressure, level where it starts, return to the material colour]
+const VEU = { fora: { value: 0 }, voile: { value: 0 }, topo: { value: new THREE.Vector3(0.12, 0.27, 0.6) }, horiz: { value: new THREE.Vector3(0.55, 0.66, 0.8) } };
 const smooth_ = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -421,7 +476,7 @@ class MisturaPonto {
       const cor = (k) => { const v = (Q.get(k) || "").split(",").map(Number); return v.length === 3 && v.every(Number.isFinite) ? v : null; };
       this.ombroDia = num("ombro", this.cfg.ombroDia, OMBRO_DIA);
       this.ombroNoite = num("ombronoite", this.cfg.ombroNoite, OMBRO_NOITE);
-      this.contrDia = num("contraste", this.cfg.contrasteDia, CONTR_DIA);
+      this.contrDia = num("contraste", ponto.contrasteDia ?? this.cfg.contrasteDia, CONTR_DIA);
       this.contrNoite = num("contrastenoite", this.cfg.contrasteNoite, CONTR_NOITE);
       this.fundoNoite = num("fundonoite", this.cfg.noiteFundo, FUNDO_NOITE);
       this.fundoSat = num("fundosat", this.cfg.noiteFundoSat, FUNDO_SAT);
@@ -436,15 +491,20 @@ class MisturaPonto {
       this.satSol = num("satsol", this.cfg.solDiretoSat, SAT_SOL);
       this.solAltoK = num("soltk", this.cfg.solAltoJoelho, SOL_ALTO_K);   // knee of the highlight curve where the sun is the light, as a share of the day knee
       this.solAltoP = num("soltp", this.cfg.solAltoPot, SOL_ALTO_P);
+      this.texSol = num("texsol", this.cfg.texSol, 0);   // 07/12: sun highlight curve on the light, albedo kept (see the shader). OFF: measured live, no visible change on the sunlit balcony floor
+      this.desfranja = num("desfranja", this.cfg.desfranja, 0);   // 07/12: window-edge rim removal (see somaEm). OFF: VER 15a cord rule, entrada 12:00 x715 39 -> 19 rows (pendant cords fade, same as the 04/12 try)
       this.RB = ponto.ref_branca ? { ...ponto.ref_branca } : null;
       if (this.RB) for (const [k, q, c] of [["alvo_noite", "alvonoite", "alvoNoite"], ["alvo_dia", "alvodia", "alvoDia"]]) {   // scene-wide target (cena.alvoDia / alvoNoite) over the point's, URL over both
         const m = this.cfg[c], v = cor(q) || (Array.isArray(m) && m.length === 3 ? m : null);
         if (v) this.RB[k] = v;
       }
       {   // day exposure offset (EV) over every point's own day cut: with a firmer day highlight curve the key can sit a little lower and the light floor by the glass keeps its texture
-        const dEV = num("diaev", this.cfg.diaEV, DIA_EV);
+        const dEV = num("diaev", ponto.diaEV ?? this.cfg.diaEV, DIA_EV);
         if (this.RB && dEV) { const a = this.RB.ajuste_ev || {}; this.RB.ajuste_ev = { ...a, dia: (a.dia || 0) + dEV }; }
       }
+      this.wbSemSol = Q.has("wbsemsol") ? Q.get("wbsemsol") !== "0" : this.cfg.wbSemSol !== false;   // 07/12: day white balance without the sun (?wbsemsol=0 = before)
+      TARDE.ev = num("tardeev", this.cfg.tardeEV, TARDE.ev); TARDE.wb = num("tardewb", this.cfg.tardeWB, TARDE.wb);
+      WB_SEM_SOL.k = num("wbsolk", this.cfg.wbSemSolK, WB_SEM_SOL.k); WB_SEM_SOL.sol = num("wbsolsol", this.cfg.wbSemSolSol, WB_SEM_SOL.sol);
       this.refPresa = Q.get("refpresa") !== "0";   // ?refpresa=0 = the rule of before 09/11 (exposure follows the lamps that are on), A/B only
     }
     this.wbNoite = Number.isFinite(this.cfg.wbNoite) ? this.cfg.wbNoite : 0.15;
@@ -482,6 +542,8 @@ class MisturaPonto {
         altoS: { value: 0.3 },
         solAltoK: { value: this.solAltoK },
         solAltoP: { value: this.solAltoP },
+        texSol: { value: this.texSol },
+        desfranja: { value: this.desfranja },
         ehCeu: { value: Array(7).fill(0) },
         gFundo: { value: 0 },
         fundoCap: { value: 1 },
@@ -496,6 +558,7 @@ class MisturaPonto {
         pvLin: { value: 0 },
         tTam: { value: Array.from({ length: 7 }, () => new THREE.Vector2(1, 1)) },
         wb: { value: new THREE.Vector3(1, 1, 1) },
+        wbSol: { value: new THREE.Vector3(1, 1, 1) },
         expo: { value: 1 },
         srgb: { value: 0 },
         tFora: { value: PRETO },
@@ -510,6 +573,9 @@ class MisturaPonto {
         pufeLumP: { value: +new URLSearchParams(location.search).get("pufeL") || pufe.lumAntigo || 1 },
         /* pufeAlb = sRGB (46, 50, 64) linear */
         fatorFora: { value: 1 },
+        fatorVar: { value: 1 },
+        evLado: { value: new THREE.Vector2(0, 0) },
+        brilhoPiso: { value: new THREE.Vector3(0, 0.2, 0.8) },
         modoLum: { value: 0 },
         refUv: { value: new THREE.Vector2(0.5, 0.5) },
         refSpan: { value: new THREE.Vector2(48 / 2048, 48 / 1024) },
@@ -526,6 +592,9 @@ class MisturaPonto {
         tL3: { value: PRETO },
         dbT: { value: (new URLSearchParams(location.search).get("deband") === "0" || (cena && cena.deband === 0 && new URLSearchParams(location.search).get("deband") !== "1") ? 0 : 3) / 255 },
         veuFora: VEU.fora,
+        usaVoile: { value: 0 },
+        emenda: { value: 0 },
+        voileK: VEU.voile,
         veuTopo: VEU.topo,
         veuHoriz: VEU.horiz,
         tAlb: { value: PRETO },
@@ -690,13 +759,13 @@ void main(){
       const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * t * (t * (t * 6 - 15) + 10); };
       const s0 = Math.min(ss(SI.sobe[0], SI.sobe[1], minutos), 1 - ss(SI.desce[0], SI.desce[1], minutos)), k = SI.k || 2.2;
       const w = s0 > 0 ? (Math.exp(k * s0) - 1) / (Math.exp(k) - 1) : 0;
-      if (w > 0) lista.push({ c: sol[nome(horas[0])], g: cs.map((x) => x * gs * w) });
+      if (w > 0) lista.push({ c: sol[nome(horas[0])], g: cs.map((x) => x * gs * w), sol: true });
     } else if (gs > 0 && (ant !== void 0 || pos !== void 0)) {
       const entre = ant !== void 0 && pos !== void 0 && pos - ant <= (v4 ? 150 : 120);
       const fa = entre ? (pos - minutos) / (pos - ant) : ant !== void 0 ? Math.max(0, 1 - (minutos - ant) / 60) : 0;
       const fb = entre ? 1 - fa : pos !== void 0 ? Math.max(0, 1 - (pos - minutos) / 60) : 0;
-      if (fa > 0) lista.push({ c: sol[nome(ant)], g: cs.map((x) => x * gs * fa) });
-      if (fb > 0) lista.push({ c: sol[nome(pos)], g: cs.map((x) => x * gs * fb) });
+      if (fa > 0) lista.push({ c: sol[nome(ant)], g: cs.map((x) => x * gs * fa), sol: true });
+      if (fb > 0) lista.push({ c: sol[nome(pos)], g: cs.map((x) => x * gs * fb), sol: true });
     }
     const gl = Number.isFinite(ganhoLuz) ? ganhoLuz : 1;   // MORADIA-CONSERTO D4: automatic lamps fade in by sun elevation
     // 09/11 VISOR-LUZ: every entry carries gRef, its gain in the REFERENCE state of this hour = the automatic state (natural light of the
@@ -714,7 +783,7 @@ void main(){
     const gR = (it) => it.gRef || it.g;
     const media = [0, 0, 0];
     for (const it of lista) for (let i = 0; i < 3; i++) media[i] += gR(it)[i] * it.c.media[i];
-    let mDentro = null, mFora = null, mDia = null;
+    let mDentro = null, mFora = null, mDia = null, mVar = null;
     if (lista.length && lista.every((it) => it.c.media_dentro && it.c.media_fora)) {
       mDentro = [0, 0, 0];
       mFora = [0, 0, 0];
@@ -734,8 +803,14 @@ void main(){
         }
       }
     }
+    if (lista.length && lista.every((it) => it.c.media_area)) {   // mean light of the balcony area (fora.webp B) at this hour, lamps in the reference state
+      mVar = [0, 0, 0];
+      for (const it of lista) for (let i = 0; i < 3; i++) mVar[i] += gR(it)[i] * it.c.media_area[i];
+      const mv = (this.p.solvis_media_area || {})[estacao];
+      if (dir && mv) { const a = mediaVis(mv, minutos); for (let i = 0; i < 3; i++) mVar[i] += dir.g[i] * a[i]; }
+    }
     if (dir && dir.media) for (let i = 0; i < 3; i++) media[i] += dir.g[i] * dir.media[i];
-    return { lista: lista.slice(0, 7), media, mDentro, mFora, mDia, sol: s, dir, minutos, fSol };
+    return { lista: lista.slice(0, 7), media, mDentro, mFora, mVar, mDia, sol: s, dir, minutos, fSol };
   }
   rampaLuz(el) {   // the automatic lamp gain at this sun elevation: the same curve as the tour's own automatic lamps (cena.luzRampa)
     const R = this.cfg.luzRampa;
@@ -839,6 +914,7 @@ void main(){
       VEU.horiz.value.set(...cv.horiz);
     }
     const tDia = Math.min(1, Math.max(0, (el + 2) / 10)), kDia = tDia * tDia * (3 - 2 * tDia);
+    { const q = new URLSearchParams(location.search).get("voile"), v = q !== null && q !== "" ? +q : this.p.voile || 0; U.usaVoile.value = this.p.voile ? 1 : 0; const tV = Math.min(1, Math.max(0, (el + 2) / 3)); VEU.voile.value = this.p.voile ? v * tV * tV * (3 - 2 * tV) : 0; }   // whole until sunset (sun at 1 deg), gone at -2 deg: by night the lit fabric hides the street
     const balanco = (mm, WB, noite) => {
       const yb = lum(mm);
       const w = mm.map((x) => yb > 0 ? (yb / Math.max(x, 1e-9)) ** WB : 1);
@@ -893,6 +969,10 @@ void main(){
       const alvoFora = 0.55;
       const eFora = yF > 0 ? Math.min(U.expo.value, alvoFora / yF) : U.expo.value;
       U.fatorFora.value = 1 + (eFora / U.expo.value - 1) * kDia;
+      const yV = pl.mVar ? lum(pl.mVar) : 0, ar = this.p.area, qV = new URLSearchParams(location.search).get("alvovar"), alvoVar = qV !== null && qV !== "" ? +qV : ar ? ar.alvo : 0;
+      U.fatorVar.value = ar && yV > 0 && alvoVar > 0 ? 1 + (Math.min(ar.max, Math.max(ar.min, alvoVar / (yV * U.expo.value))) - 1) * kDia : 1;   // the other side of the balcony door at its own exposure
+      { const l = this.p.evLado; U.evLado.value.set(l ? l.ev * kDia : 0, l ? l.yaw * Math.PI / 180 : 0); }
+      { const v = (new URLSearchParams(location.search).get("brilho") || "").split(",").map(Number), b = v.length === 3 && v.every(Number.isFinite) ? v : BRILHO_PISO; U.brilhoPiso.value.set(b[0] * kDia, b[1], b[2]); }
     }
     const K = U.expo.value;
     {
@@ -910,7 +990,9 @@ void main(){
     }
     let refUsado = null, noiteUsada = null, solUsado = null;
     const RB = this.RB;
+    U.wbSol.value.set(1, 1, 1);   // only the white-reference rule below sets the direct sun's own balance
     U.noiteK.value = 1 - kDia;
+    U.emenda.value = this.p.emenda && !/[?&]emenda=0/.test(location.search) ? kDia : 0;
     U.ombro.value = this.ombroNoite ** (1 - kDia) * this.ombroDia ** kDia;   // 09/11: the night holds its highlights with its own shoulder
     U.contr.value = this.contrNoite + (this.contrDia - this.contrNoite) * kDia;
     for (const [i, u] of [[0, "altoK"], [1, "altoP"], [2, "altoS"]]) U[u].value = this.altoNoite[i] + (this.altoDia[i] - this.altoNoite[i]) * kDia;
@@ -930,8 +1012,11 @@ void main(){
         }
       }
       const rK = this.medeRef(RB, gRef, 1);
+      // 07/12 (owner: 'o sol parece um LED branco'): the day white balance is solved on the white key WITHOUT the sun (sky + lamps), so it no
+      // longer turns the warm sun back to white; exposure is still solved on the full key (sun included).
+      const rW = rK && this.wbSemSol && kDia > 0 && pl.lista.some((it) => it.sol) ? this.medeRef(RB, gRef.map((g, i) => pl.lista[i] && pl.lista[i].sol ? [0, 0, 0] : g), 0) : null;
       if (rK) {
-        const r0 = rK.map((v) => v / K), sol = regraRef(r0, kDia, U.ombro.value, RB, U.contr.value), f = sol.ex / K;
+        const r0 = rK.map((v) => v / K), sol = regraRef(r0, kDia, U.ombro.value, RB, U.contr.value, rW ? rW.map((v) => v / K) : null, solBaixo(pl.sol)), f = sol.ex / K;
         // 09/11 night floor: with every lamp off the room shows only a dim, nearly colourless form. The first version lifted the SKY layer
         // itself about 70x under the lamps' white balance (blue x 2.4): where the window feeds that layer (floor by the balcony, table, ceiling)
         // it came out as a blue-white glow and a lilac ceiling, even with the lamps on. Now it is a separate term in the shader: luminance of the
@@ -949,6 +1034,7 @@ void main(){
           }
         }
         U.wb.value.set(...sol.wb);
+        U.wbSol.value.set(...sol.wbSol);
         for (let i = 0; i < 7; i++) U.esc.value[i] *= f;
         U.gDir.value.multiplyScalar(f);
         refUsado = { r0, wb: sol.wb, ev: Math.log2(sol.ex), leitura: sol.leitura, kDia, ombro: U.ombro.value, contr: U.contr.value };
@@ -1035,12 +1121,13 @@ void main(){
     const g0 = U.g.value.map((v) => v.clone()), d0 = U.gDir.value.clone();
     if (gs) for (let i = 0; i < 7; i++) U.g.value[i].set(...gs[i] || [0, 0, 0]);
     U.gDir.value.multiplyScalar(kDir);
+    const ws0 = U.wbSol.value.clone(); U.wbSol.value.set(1, 1, 1);   // the reference is measured without the sun's own warmth
     U.wb.value.set(1, 1, 1); U.expo.value = 1; U.refUv.value.set(chave ? 0.5 : RB.uv[0], chave ? 0.5 : RB.uv[1]);
     if (chave) U.refSpan.value.set(1, 1); else if (RB.span) U.refSpan.value.set(RB.span[0], RB.span[1]);
     const hi = new Uint8Array(64 * 32 * 4), lo = new Uint8Array(64 * 32 * 4);
     U.modoLum.value = 2; this.r.setRenderTarget(this.rtLoc); this.r.render(this.cena, this.cam); this.r.readRenderTargetPixels(this.rtLoc, 0, 0, 64, 32, hi);
     U.modoLum.value = 3; this.r.render(this.cena, this.cam); this.r.readRenderTargetPixels(this.rtLoc, 0, 0, 64, 32, lo);
-    U.modoLum.value = 0; this.r.setRenderTarget(null); U.wb.value.copy(wb0); U.expo.value = ex0;
+    U.modoLum.value = 0; this.r.setRenderTarget(null); U.wb.value.copy(wb0); U.expo.value = ex0; U.wbSol.value.copy(ws0);
     for (let i = 0; i < 7; i++) U.g.value[i].copy(g0[i]);
     U.gDir.value.copy(d0);
     const px = (k) => [0, 1, 2].map((c) => 2 ** ((hi[k * 4 + c] + lo[k * 4 + c] / 255) / 255 * 20 - 16));
@@ -1079,9 +1166,18 @@ const REF_DIA = 205, REF_NOITE = [175, 135, 97];
 // midday), which reads as an overcast afternoon. At 0 the all-off room keeps only the night sky through the glass (ceuMinLux
 // floor per point): dark, furniture as silhouettes against the window, the same behaviour as the Upper tour. The montador's
 // --confere refuses a template or manifest with a positive night floor.
-const OMBRO_DIA = 0.55, OMBRO_NOITE = 0.8, FUNDO_NOITE = 0, FUNDO_SAT = 0.1, FUNDO_CAP = 2.5, FUNDO_TINTA = [1.02, 1.0, 0.97], SOL_MAX = 6, SOL_ALTO_K = 0.6, SOL_ALTO_P = 0.3, DIA_EV = -0.25, SAT_SOL = 0.9, CONTR_DIA = 1.1, CONTR_NOITE = 1;
+const OMBRO_DIA = 0.65, OMBRO_NOITE = 0.8, FUNDO_NOITE = 0, FUNDO_SAT = 0.1, FUNDO_CAP = 2.5, FUNDO_TINTA = [1.02, 1.0, 0.97], SOL_MAX = 6, SOL_ALTO_K = 0.45, SOL_ALTO_P = 0.3, DIA_EV = -0.8, SAT_SOL = 1, CONTR_DIA = 1.2, CONTR_NOITE = 1;
 // highlight curve [knee, power, knee width]: above the knee the scene ratio r becomes r^power
-const ALTO_DIA = [0.18, 0.22, 0.3], ALTO_NOITE = [0.15, 0.35, 0.3], TELA_ALTO = { k: 0, p: 1, s: 0.3 };
+// 05/12 (owner, live with the Google city: 'tudo esbranquicado'): a lower day key (DIA_EV -0.38) and a softer highlight curve (knee 0.28, power 0.33;
+// was 0.18 / 0.22) than the 09/11 look. The 1st try (contrast 1.35, knee 0.6 / power 0.6) failed the blown-light gate in 45 of 144 day views
+// and crushed the darks (VER-POSD 19a): contrast stays at 1.09, measured with the gate's rule on 4 points x 2 hours (max 0.09 % blown, darks ~ 18a).
+// 07/12 (owner: 'tudo esbranquicado', 'nao quero luz estourada'), measured live with the Google city on 9 views: DIA_EV -0.38 -> -0.9 with the day white
+// balance solved without the sun: near-white area (min RGB >= 215) dining 3.5 % -> 0.8 %, living 3.3 % -> 0.5 %; -1.3 darkened the rooms seen from the balcony (mean 33).
+// 07/12 VER-POSD 21a FAIL: DIA_EV -0.9 crushed the suite closet shadow (luma -22..-43 %). Back to -0.38 and the highlights pressed harder instead
+// (knee 0.28 -> 0.22, power 0.33 -> 0.25): live with Google the near-white area is as low or lower (living y90 2.83 % -> 0.60 %), shadows keep the 18a detail.
+const WB_SEM_SOL = { k: 0, sol: 1 };   // defaults = 849de4f (the owner decides: k 1 = warm sun + cream shade, k 0 = neutral sun + blue shade; VER-POSD 22a)
+//    // 07/12: global day balance share solved without the sun (1 = d014e42, 0 = before; ?wbsolk=) and the direct sun's own share (?wbsolsol=)
+const ALTO_DIA = [0.22, 0.25, 0.3], ALTO_NOITE = [0.15, 0.35, 0.3], TELA_ALTO = { k: 0, p: 1, s: 0.3 };
 const lumJ = (v) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
 function neutralJ(c) {
   const st = 0.76, ds = 0.15; let x = Math.min(c[0], c[1], c[2]); const off = x < 0.08 ? x - 6.25 * x * x : 0.04; c = c.map((v) => v - off);
@@ -1101,10 +1197,19 @@ function exPara(r, wb, alvoL, ombro, contr = 1) {
   for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2, v = lumJ(telaJ(r.map((c, k) => c * wb[k] * 2 ** m), ombro, contr)); if (v < alvoL) lo = m; else hi = m; }
   return 2 ** ((lo + hi) / 2);
 }
-function regraRef(r, kDia, ombro, RB = {}, contr = 1) {   // v2 28/10 (re-audit 3 G1): targets + per-mode EV cut from the manifest (expoe_previas.py)
+// 08/12 (owner: 'tudo branco' at 09:00, 12:00 and 17:15 alike): the white-reference rule gave every hour the same bright white. With a low sun the room
+// is exposed lower and the balance corrects less, so the late light stays late and warm. 0 above 24 degrees, 1 at 4 degrees or less.
+const TARDE = { ev: -0.8, wb: 0.3 };
+function solBaixo(s) { const e = s && Number.isFinite(s.el) ? s.el : 90, u = Math.min(1, Math.max(0, (24 - e) / 20)); return u * u * (3 - 2 * u); }
+function regraRef(r, kDia, ombro, RB = {}, contr = 1, rWB = null, baixo = 0) {   // v2 28/10 (re-audit 3 G1): targets + per-mode EV cut from the manifest (expoe_previas.py)
   const ALD = RB.alvo_dia ? lumJ(RB.alvo_dia) : REF_DIA, ALN = RB.alvo_noite || REF_NOITE, AJ = RB.ajuste_ev || {};
   const Y = lumJ(r);
-  let wbD = r.map((c) => (Y / Math.max(c, 1e-9)) ** 0.6); const nD = lumJ(wbD); wbD = wbD.map((w) => w / nD);
+  // 07/12 VER-POSD 22a: the day balance solved fully without the sun took the blue out of the shadows (navy clothes in the suite closet went
+  // neutral black, white walls cream in the shade). The global balance is a geometric blend (weight WB_SEM_SOL.k, default 0 = as before) and the
+  // DIRECT SUN alone gets the rest (wbSol = without-the-sun balance / global balance, day only): shadows as before, the sun patch warm.
+  const wbDe = (q) => { const Yq = lumJ(q); let w = q.map((c) => (Yq / Math.max(c, 1e-9)) ** (0.6 + (TARDE.wb - 0.6) * baixo)); const n = lumJ(w); return w.map((x) => x / n); };
+  const wF = wbDe(r), wS = rWB && lumJ(rWB) > 1e-9 ? wbDe(rWB) : wF;
+  let wbD = wF.map((x, k) => x ** (1 - WB_SEM_SOL.k) * wS[k] ** WB_SEM_SOL.k); const nD = lumJ(wbD); wbD = wbD.map((w) => w / nD);
   const exD = exPara(r, wbD, ALD, ombro, contr);
   let wbN = [1, 1, 1], exN = 1;
   for (let it = 0; it < 8; it++) {
@@ -1112,9 +1217,10 @@ function regraRef(r, kDia, ombro, RB = {}, contr = 1) {   // v2 28/10 (re-audit 
     wbN = wbN.map((w, k) => w * (Math.max(ALN[k], 1) / Math.max(cur[k], 1)) ** 2.2); const n = lumJ(wbN); wbN = wbN.map((w) => w / n);
   }
   exN = exPara(r, wbN, lumJ(ALN), ombro, contr);
-  const aj = (AJ.noite || 0) * (1 - kDia) + (AJ.dia || 0) * kDia;   // cross-point clamp, measured offline (no point > +1 EV over P2)
+  const aj = (AJ.noite || 0) * (1 - kDia) + ((AJ.dia || 0) + TARDE.ev * baixo) * kDia;   // cross-point clamp, measured offline (no point > +1 EV over P2)
   const wb = wbN.map((w, k) => w ** (1 - kDia) * wbD[k] ** kDia), ex = exN ** (1 - kDia) * exD ** kDia * 2 ** aj;
-  return { wb, ex, leitura: telaJ(r.map((c, k) => c * wb[k] * ex), ombro, contr).map(Math.round) };
+  const wbSolR = wS.map((x, k) => (x / Math.max(wbD[k], 1e-9)) ** (kDia * WB_SEM_SOL.sol)); const nS = lumJ(wbSolR);
+  return { wb, ex, wbSol: wbSolR.map((x) => x / nS), leitura: telaJ(r.map((c, k) => c * wb[k] * ex), ombro, contr).map(Math.round) };
 }
 let ALVO = 0.3;
 function definirAlvo(x) {

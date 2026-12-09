@@ -1087,6 +1087,7 @@ vec4 amostraNitida(sampler2D t, vec2 uv) {
             mat.uniforms.veuAtivo.value = MORADIA && VEU.fora.value ? 1 : 0;   // these panoramas are black outside: the city replaces the veil on the window edges
             mat.uniforms.veuTopo.value.copy(VEU.topo.value);
             mat.uniforms.veuHoriz.value.copy(VEU.horiz.value);
+            if (mat.uniforms.voileK) mat.uniforms.voileK.value = VEU.voile.value;
           }
           this.el = el;
           const cv2 = PTS[id].camadas && PTS[id].camadas.vidro;

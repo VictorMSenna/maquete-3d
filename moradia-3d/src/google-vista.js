@@ -518,7 +518,7 @@ function dirsDaImagem(img) {
   g.drawImage(img, 0, 0, W, H);
   const px = g.getImageData(0, 0, W, H).data, out = [];
   for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
-    if (px[(r * W + k) * 4] < 64) continue;
+    if (px[(r * W + k) * 4] < 64 && px[(r * W + k) * 4 + 1] < 160) continue;   // G >= 128 = sheer curtain with the street behind it
     const phi = (k + 0.5) / W * 2 * Math.PI, th = Math.PI * (1 - (r + 0.5) / H);
     out.push(Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th));
   }
@@ -1868,6 +1868,7 @@ uniform float usaVidro;
 uniform float espelho;
 uniform float forcaV;
 uniform float kDiaV;
+uniform float voileK; // 08/12: share of the city seen through the sheer curtain (mask G), by day only
 uniform sampler2D tPano;
 uniform float panoSrgb;
 uniform sampler2D tGV;
@@ -1882,11 +1883,23 @@ uniform vec3 veuHoriz;
 // 09/11: the sky where Google drew nothing (above the roofs). Before: one flat band from the horizon colour to the top colour over 0-50 deg,
 // which read as a white sheet above the city by day. Now: a haze band in the first degrees, blue from ~10 deg up, brighter toward the sun
 // with a soft disc; by night the glow is off and the two night colours stay.
+// 05/12 (owner: 'por um ceu bonito de dia e de noite'): by night a few stars above ~4 deg, fading in with the dark (none at dusk)
+float hCeu(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec3 estrelas(vec3 d){
+  float n = 1.0 - clamp(solDir.y * 6.0 + 1.0, 0.0, 1.0);
+  if (n <= 0.0 || d.y < 0.06) return vec3(0.0);
+  vec2 sp = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * 60.0;
+  vec2 c = floor(sp), f = fract(sp);
+  float r = hCeu(c); if (r < 0.93) return vec3(0.0);
+  vec2 o = vec2(hCeu(c + 3.1), hCeu(c + 7.7)) * 0.7 + 0.15;
+  float s = smoothstep(0.1, 0.0, length(f - o)) * (r - 0.93) / 0.07;
+  return vec3(0.9, 0.93, 1.0) * s * 0.09 * n * smoothstep(0.06, 0.25, d.y);
+}
 vec3 ceuEm(vec3 d){
   float h = clamp(d.y, 0.0, 1.0);
-  vec3 c = mix(ceuHoriz, ceuTopo, 1.0 - exp(-h * 4.0));
+  vec3 c = mix(ceuHoriz, ceuTopo, 1.0 - exp(-h * 7.0));   // 05/12 (owner: 'ceu cinza', 'cade o ceu'): blue from ~5 deg up, was ~15 deg
   float g = max(dot(normalize(d), solDir), 0.0), dia = clamp(solDir.y * 8.0 + 0.3, 0.0, 1.0);
-  return c + ceuHoriz * (0.35 * pow(g, 6.0) + 0.6 * pow(g, 80.0)) * dia;
+  return c + ceuHoriz * (0.18 * pow(g, 6.0) + 0.5 * pow(g, 80.0)) * dia + estrelas(d);
 }
 bool cubo(vec3 d, out vec4 g){
   float f = -d.x, r = -d.z;
@@ -1921,7 +1934,7 @@ vec3 compoeJanela(vec3 cidade, float m){
   return mix(o, cidade, m);
 }
 void main(){
-  float m = texture2D(tM, vUv).r;
+  vec2 m2 = texture2D(tM, vUv).rg; float m = min(m2.r + max(m2.g * 2.0 - 1.0, 0.0) * voileK, 1.0);
   float phi = vUv.x * 6.28318530718, th = 3.14159265359 * (1.0 - vUv.y);
   vec3 d = vec3(cos(phi) * sin(th), cos(th), sin(phi) * sin(th));
   vec3 ceu = ceuEm(d);
@@ -2006,11 +2019,12 @@ function materialSobreposicao() {
       espelho: { value: 0 },
       forcaV: { value: forcaV },
       kDiaV: { value: 1 },
+      voileK: { value: 0 },
       gradeF: { value: new THREE.Vector4(1, 1, 1, 0.18) },
       ombro: { value: new THREE.Vector2(0.6, 0) },
       despre: DESPRE,
-      ceuTopo: { value: new THREE.Vector3(0.12, 0.27, 0.6) },
-      ceuHoriz: { value: new THREE.Vector3(0.55, 0.66, 0.8) },
+      ceuTopo: { value: new THREE.Vector3(0.05, 0.15, 0.46) },
+      ceuHoriz: { value: new THREE.Vector3(0.3, 0.44, 0.7) },
       solDir: { value: new THREE.Vector3(0, -1, 0) },
       veuAtivo: { value: 0 },
       veuTopo: { value: new THREE.Vector3() },
@@ -2022,7 +2036,9 @@ function ceuParaSol(el) {
   const e = Number.isFinite(el) ? el : -20;
   const dia = smooth(-2, 10, e), crep = smooth(-8, 0, e) * (1 - smooth(4, 14, e));
   const L = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);
-  let topo = L([8e-3, 0.012, 0.03], [0.12, 0.27, 0.6], dia), horiz = L([0.02, 0.025, 0.05], [0.55, 0.66, 0.8], dia);
+  // 05/12 (owner: grey sky over the city by day): day sky deeper blue; the horizon was 0.55/0.66/0.8 linear = almost white in sRGB
+  // night: deep navy on top, a warm-violet city glow on the horizon (was a flat slate 0.02/0.025/0.05 read as grey)
+  let topo = L([3e-3, 7e-3, 0.032], [0.05, 0.15, 0.46], dia), horiz = L([0.042, 0.028, 0.05], [0.3, 0.44, 0.7], dia);
   topo = L(topo, [0.16, 0.2, 0.42], crep * 0.5);
   horiz = L(horiz, [0.85, 0.6, 0.42], crep * 0.45);
   return { topo, horiz };
